@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -51,6 +52,44 @@ BN_MONTHS = {"জানুয়ারি": 1, "ফেব্রুয়ার�
              "জুন": 6, "জুলাই": 7, "আগস্ট": 8, "সেপ্টেম্বর": 9, "অক্টোবর": 10,
              "নভেম্বর": 11, "ডিসেম্বর": 12}
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+
+# Education levels: 7 PhD, 6 Masters, 5 B.Sc./Honours/any bachelor, 4 Diploma or a
+# business-only degree, 3 HSC, 2 SSC, 1 Class 8. Highest is matched and removed
+# first, so "postgraduate" is never read as "graduate". Keep in step with index.html.
+EDU = [
+    (7, r"\bph\.?\s?d\b\.?|doctorate|doctoral|পিএইচডি"),
+    (6, r"\bmaster[\u2019']?s\b(?: degree)?(?: in)?|\bmaster degree(?: in)?|\bm\.?\s?sc\b|\bm\.s\.|\bmba\b|\bm\.?com\b|\bpost[- ]?graduat\w*|স্নাতকোত্তর|মাস্টার্স|এমএসসি|এমবিএ"),
+    (5, r"\bbachelor\w*|\bb\.?\s?sc\b|\bb\.s\.|\bbs(?:/ms| degree| in )|\bba/bs\b|\bbs/ba\b|\bhonou?rs\b|\b(?:under)?graduat(?:e|es|ion)\b|\b(?:university|college|engineering) degree|স্নাতক|অনার্স|বিএসসি|বি\.এসসি"),
+    (4, r"\bdiploma|ডিপ্লোমা|\bb\.?b\.?a\b|\bb\.?com\b|বিবিএ|\bassociate[\u2019']?s? degree"),
+    (3, r"\bh\.?\s?s\.?\s?c\b|higher secondary|এইচ\.?\s?এস\.?\s?সি|উচ্চ\s?মাধ্যমিক|\balim\b|আলিম"),
+    (2, r"\bs\.?\s?s\.?\s?c\b|secondary school|এস\.?\s?এস\.?\s?সি|মাধ্যমিক|\bdakhil\b|দাখিল"),
+    (1, r"\bclass (?:eight|8|viii)\b|\bj\.?s\.?c\b|অষ্টম|জেএসসি|৮ম"),
+]
+EEE = r"\beee\b|\belectrical\b|ইইই|ইলেকট্রিক্যাল|তড়িৎ"
+
+
+def edu_levels(text):
+    t, out = (text or "").lower(), []
+    for level, pat in EDU:
+        t, n = re.subn(pat, " ", t)
+        if n:
+            out.append(level)
+    return out
+
+
+def plain(raw):
+    return html.unescape(re.sub(r"<[^>]+>", " ", html.unescape(raw or "")))
+
+
+def page_text(url):
+    """Main text of a circular page, without menus, sidebars and related posts."""
+    raw = fetch(url, 20).decode("utf-8", "ignore")
+    raw = re.sub(r"(?is)<(script|style|nav|aside|footer|header)\b.*?</\1>", " ", raw)
+    m = re.search(r"(?is)<article\b.*?</article>", raw)
+    body = m.group(0) if m else raw
+    body = re.split(r"(?i)related (?:posts|articles|jobs)|you may also like|আরও পড়ুন", body)[0]
+    return re.sub(r"\s+", " ", plain(body))
 
 
 def fetch(url, timeout=30):
@@ -119,20 +158,27 @@ def has_any(text, words):
     return any(w in low for w in words)
 
 
-def make(title, url, src, cat, org="", loc="", posted=None, deadline=None, desc="", tags=None):
+def make(title, url, src, cat, org="", loc="", posted=None, deadline=None, desc="", tags=None, full=""):
     title = clean(title, 160)
     if not title or not url:
         return None
+    text = " ".join([title, " ".join(str(x) for x in (tags or [])), plain(desc), full])
     return {
         "id": hashlib.md5((url or title).encode("utf-8")).hexdigest()[:12],
         "title": title, "org": clean(org, 80), "cat": cat, "loc": clean(loc, 60),
         "posted": iso(posted), "deadline": iso(deadline), "url": url, "src": src,
         "tags": [clean(str(x), 24) for x in (tags or [])][:8], "desc": clean(desc),
+        "edu": edu_levels(text), "eee": bool(re.search(EEE, text.lower())),
     }
 
 
 def rss_items(raw):
-    root = ET.fromstring(raw)
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:  # some feeds are not valid XML: strip what breaks them
+        t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", raw.decode("utf-8", "ignore"))
+        t = re.sub(r"&(?!#?\w+;)", "&amp;", t).strip()
+        root = ET.fromstring(t.encode("utf-8"))
     for it in root.iter("item"):
         def g(tag):
             el = it.find(tag)
@@ -147,6 +193,7 @@ def rss_items(raw):
 
 def from_rss(cfg):
     jobs, notices = [], []
+    pages_left = cfg.get("read_pages", 0)
     for it in rss_items(fetch(cfg["url"])):
         title, text = it["title"], it["title"] + " " + it["desc"]
         posted = parse_date(it["date"])
@@ -157,18 +204,31 @@ def from_rss(cfg):
         org = it["publisher"] if cat == "remote" else ""
         if cat == "remote" and ":" in title:           # "Company: Role" style feeds
             org, title = [x.strip() for x in title.split(":", 1)]
+        if it["publisher"] and title.endswith(" - " + it["publisher"]):
+            title = title[: -len(it["publisher"]) - 3]
+        deadline = find_deadline(text)
+        is_job = cat == "remote" or has_any(title, JOB_WORDS)
+        full = ""
+        if is_job and pages_left > 0 and cat != "remote":
+            pages_left -= 1
+            try:  # the feed is too short, so read degree and last date from the page
+                full = page_text(it["link"])
+                deadline = deadline or find_deadline(full)
+            except Exception:
+                pass
         rec = make(title, it["link"], src, cat, org=org, posted=posted,
-                   deadline=find_deadline(text), desc=it["desc"], tags=it["cats"])
+                   deadline=deadline, desc=it["desc"], tags=it["cats"], full=full)
         if not rec:
             continue
-        if cat != "remote" and has_any(title, NOTICE_WORDS):
+        if cat != "remote" and has_any(title, NOTICE_WORDS) and not has_any(title, ["নিয়োগ বিজ্ঞপ্তি", "job circular"]):
             notices.append(rec)
-        elif cat == "remote" or has_any(text, JOB_WORDS):
+        elif is_job:
             jobs.append(rec)
     return jobs, notices
 
 
 def from_google_news(cfg):
+    time.sleep(4)  # Google refuses requests that come too fast
     q = urllib.parse.quote(cfg["query"] + " when:14d")
     hl = cfg.get("hl", "bn")
     url = f"https://news.google.com/rss/search?q={q}&hl={hl}&gl=BD&ceid=BD:{hl}"

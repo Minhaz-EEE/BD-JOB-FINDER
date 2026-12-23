@@ -128,7 +128,13 @@ const tok=s=>(String(s||'').toLowerCase().match(/[a-z][a-z+#]+|[ঀ-৿]{2,}/g)|
 const SYN={eee:['electrical','electronic','electronics','engineer'],electrical:['eee','electric','power','বিদ্যুৎ','প্রকৌশলী'],electronic:['eee','electronics'],engineer:['engineering','প্রকৌশলী','প্রকৌশল'],engineering:['engineer','প্রকৌশলী'],nuclear:['npcbl','rooppur','reactor','atomic','পারমাণবিক'],power:['pdb','pgcb','desco','dpdc','nesco','egcb','energy','বিদ্যুৎ'],energy:['power','renewable','solar'],finance:['bank','investment','financial','ব্যাংক'],bank:['ব্যাংক','banking','finance'],infrastructure:['project','construction'],teacher:['শিক্ষক','lecturer','teaching'],officer:['কর্মকর্তা'],govt:['সরকারি'],it:['software','developer'],software:['developer','programmer']};
 function expand(base){const set=new Set(base);base.forEach(w=>(SYN[w]||[]).forEach(x=>set.add(x)));return set}
 function profileWords(){const p=S.profile;return expand(tok([p.title,p.skills,p.summary,p.education.map(e=>e.a).join(' '),p.experience.map(e=>e.a).join(' ')].join(' ')))}
-function scoreAll(){const w=profileWords();DB.jobs.forEach(j=>{if(!w.size){j._m=0;return}let s=0;new Set(tok(j.title)).forEach(x=>{if(w.has(x))s+=3});new Set(tok((j.tags||[]).join(' ')+' '+j.desc+' '+j.org)).forEach(x=>{if(w.has(x))s+=1});j._m=Math.min(100,Math.round(s/9*100))})}
+/* degree rule: only jobs that accept a B.Sc. / Honours / bachelor degree are listed.
+   HSC or lower, Diploma-only and Masters-only jobs are hidden; jobs that do not state a degree sit in their own tab. */
+const EDU=[[7,/\bph\.?\s?d\b\.?|doctorate|doctoral|পিএইচডি/g],[6,/\bmaster[\u2019']?s\b(?: degree)?(?: in)?|\bmaster degree(?: in)?|\bm\.?\s?sc\b|\bm\.s\.|\bmba\b|\bm\.?com\b|\bpost[- ]?graduat\w*|স্নাতকোত্তর|মাস্টার্স|এমএসসি|এমবিএ/g],[5,/\bbachelor\w*|\bb\.?\s?sc\b|\bb\.s\.|\bbs(?:\/ms| degree| in )|\bba\/bs\b|\bbs\/ba\b|\bhonou?rs\b|\b(?:under)?graduat(?:e|es|ion)\b|\b(?:university|college|engineering) degree|স্নাতক|অনার্স|বিএসসি|বি\.এসসি/g],[4,/\bdiploma|ডিপ্লোমা|\bb\.?b\.?a\b|\bb\.?com\b|বিবিএ|\bassociate[\u2019']?s? degree/g],[3,/\bh\.?\s?s\.?\s?c\b|higher secondary|এইচ\.?\s?এস\.?\s?সি|উচ্চ\s?মাধ্যমিক|\balim\b|আলিম/g],[2,/\bs\.?\s?s\.?\s?c\b|secondary school|এস\.?\s?এস\.?\s?সি|মাধ্যমিক|\bdakhil\b|দাখিল/g],[1,/\bclass (?:eight|8|viii)\b|\bj\.?s\.?c\b|অষ্টম|জেএসসি|৮ম/g]];
+const EDUNAME=['','Class 8','SSC','HSC','Diploma / other degree','B.Sc. / Honours','Masters','PhD'];
+const EEE=/\beee\b|\belectrical\b|ইইই|ইলেকট্রিক্যাল|তড়িৎ/;
+function eduLevels(text){let t=String(text||'').toLowerCase();const out=[];for(const [lv,re] of EDU){const n=t.replace(re,' ');if(n!==t){out.push(lv);t=n}}return out}
+function scoreAll(){const w=profileWords(),mas=+S.settings.masters;DB.jobs.forEach(j=>{const txt=j.title+' '+(j.tags||[]).join(' ')+' '+j.desc,l=[...new Set([...(j.edu||[]),...eduLevels(txt)])],bsc=l.includes(5)||!!(mas&&l.includes(6));j._unk=!l.length;j._no=!!l.length&&!bsc;j._ok=bsc;j._eee=bsc&&(j.eee||EEE.test(txt.toLowerCase()));j._edu=l.length?(l.includes(5)?5:Math.max(...l)):0;if(!w.size||j._no){j._m=0;return}let s=j._eee?4:0;new Set(tok(j.title)).forEach(x=>{if(w.has(x))s+=3});new Set(tok((j.tags||[]).join(' ')+' '+j.desc+' '+j.org)).forEach(x=>{if(w.has(x))s+=1});j._m=Math.min(100,Math.round(s/9*100))})}
 function smart(q){
   const low=q.toLowerCase(),f={cat:'',within:null};
   if(/remote|international|work from home|wfh|abroad|রিমোট|বিদেশ/.test(low))f.cat='remote';
@@ -141,7 +147,7 @@ function smart(q){
 }
 const ui={tab:'home',cat:'all',q:'',sort:'new',limit:30,rtab:'edit',mtab:''};
 function listJobs(){
-  let arr=DB.jobs.slice();const f=ui.q.trim()?smart(ui.q):null;const cat=(f&&f.cat)||ui.cat;
+  let arr=DB.jobs.filter(j=>ui.cat==='check'?j._unk:j._ok);const f=ui.q.trim()?smart(ui.q):null;const cat=ui.cat==='check'?((f&&f.cat)||'all'):(f&&f.cat)||ui.cat;
   if(cat==='saved')arr=Object.values(S.favs);
   else if(cat==='me')arr=arr.filter(j=>j._m>=20);
   else if(cat==='week')arr=arr.filter(j=>j.deadline&&days(j.deadline)<=7);
@@ -180,7 +186,7 @@ async function notify(){
 /* ---------- views ---------- */
 function jobCard(j){
   const fav=!!S.favs[j.id],ap=S.apps.some(p=>p.jobId===j.id),d=j.deadline?days(j.deadline):null;
-  return `<div class="card"><div class="row"><span class="tag ${esc(j.cat)}">${CATNAME[j.cat]||'Job'}</span><span class="src">${esc(j.src)}</span>${j._m?`<span class="match">${j._m}% match</span>`:''}</div>
+  return `<div class="card"><div class="row"><span class="tag ${esc(j.cat)}">${CATNAME[j.cat]||'Job'}</span><span class="src">${esc(j.src)}</span>${j._ok?`<span class="tag ok">${j._eee?'B.Sc. (EEE)':EDUNAME[j._edu]}</span>`:j._unk?'<span class="tag">Degree not stated</span>':''}${j._m?`<span class="match">${j._m}% match</span>`:''}</div>
   <h3>${esc(j.title)}</h3><div class="meta">${esc([j.org,j.loc].filter(Boolean).join(' · '))}</div>
   ${j.desc?`<p class="desc">${esc(j.desc)}</p>`:''}
   <div class="meta">${j.deadline?`<b style="color:${d<=3?'var(--bad)':'var(--ok)'}">Last date ${nice(j.deadline)} (${inDays(d)})</b>`:'Last date: see circular'}${j.posted?' · Posted '+nice(j.posted):''}</div>
@@ -192,29 +198,29 @@ function jobCard(j){
 function monthCount(k){const m=today().slice(0,7);return S.apps.filter(p=>p[k]&&p[k].slice(0,7)===m).length}
 const V={};
 V.home=()=>{
-  const a=alerts(),wk=DB.jobs.filter(j=>j.deadline&&days(j.deadline)<=7).length,me=DB.jobs.filter(j=>j._m>=20).length;
-  const top=DB.jobs.filter(j=>j._m>=20).sort((x,y)=>y._m-x._m).slice(0,4);
+  const open=DB.jobs.filter(j=>j._ok),unk=DB.jobs.filter(j=>j._unk).length,a=alerts(),wk=open.filter(j=>j.deadline&&days(j.deadline)<=7).length,me=open.filter(j=>j._m>=20).length;
+  const top=open.filter(j=>j._m>=20).sort((x,y)=>y._m-x._m).slice(0,4);
   const tile=(n,l,act,hot)=>`<button class="tile ${hot&&n?'hot':''}" ${act}><b>${n}</b><span>${l}</span></button>`;
-  return `<div class="card hero"><h3>Assalamu Alaikum${S.profile.name?', '+esc(S.profile.name.split(' ').slice(-2,-1)[0]||S.profile.name):''}</h3><p>${DB.jobs.length} open jobs collected${me?', '+me+' match your resume':''}.</p></div>
+  return `<div class="card hero"><h3>Assalamu Alaikum${S.profile.name?', '+esc(S.profile.name.split(' ').slice(-2,-1)[0]||S.profile.name):''}</h3><p>${open.length} open jobs accept a B.Sc. or Honours degree${me?', '+me+' match your resume':''}. ${unk} more do not state a degree.</p></div>
   ${DB.demo?'<div class="banner">Showing sample cards. Real jobs appear after the automatic collector runs for the first time.</div>':''}
   ${!S.profile.title?'<div class="banner">Add your resume first so jobs can be matched to you. <button class="btn" data-act="go" data-tab="resume">Open resume</button></div>':''}
   <div class="grid">
-  ${tile(DB.jobs.length,'Available jobs','data-act="cat" data-cat="all"')}
+  ${tile(open.length,'B.Sc. / Honours jobs','data-act="cat" data-cat="all"')}
   ${tile(me,'Matched for me','data-act="cat" data-cat="me"')}
   ${tile(S.apps.length,'Applied jobs','data-act="go" data-tab="applied"')}
   ${tile(wk,'Last date within 7 days','data-act="cat" data-cat="week"',1)}
   ${tile(monthCount('examDate'),'Exams this month','data-act="go" data-tab="applied"',1)}
   ${tile(monthCount('vivaDate'),'Viva this month','data-act="go" data-tab="applied"',1)}
-  ${tile(DB.jobs.filter(j=>j.cat==='gov').length,'Government','data-act="cat" data-cat="gov"')}
-  ${tile(DB.jobs.filter(j=>j.cat==='remote').length,'Remote international','data-act="cat" data-cat="remote"')}
+  ${tile(open.filter(j=>j.cat==='gov').length,'Government','data-act="cat" data-cat="gov"')}
+  ${tile(open.filter(j=>j.cat==='remote').length,'Remote international','data-act="cat" data-cat="remote"')}
   </div>
   <h2>Needs your attention</h2>
   ${a.length?a.map(x=>`<div class="card alert">${esc(x.t)}${x.url?` <a href="${esc(x.url)}" target="_blank" rel="noopener">Open</a>`:''}</div>`).join(''):'<div class="card meta">Nothing urgent. Exam dates, viva dates, last dates of saved jobs and admit/result news for your applications show up here.</div>'}
   ${top.length?'<h2>Best matches for your resume</h2>'+top.map(jobCard).join(''):''}`;
 };
 V.jobs=()=>{
-  const arr=listJobs(),chips=[['all','All'],['me','For me'],['gov','Govt'],['private','Private'],['remote','Remote'],['week','Closing soon'],['saved','Saved']];
-  const kw=encodeURIComponent(ui.q.trim()||S.profile.title||'engineer');
+  const arr=listJobs(),chips=[['all','All'],['me','For me'],['gov','Govt'],['private','Private'],['remote','Remote'],['week','Closing soon'],['saved','Saved'],['check','Degree not stated']];
+  const kw=encodeURIComponent(ui.q.trim()||S.profile.title||'engineer'),hidden=DB.jobs.filter(j=>j._no).length,unk=DB.jobs.filter(j=>j._unk).length;
   return `<div class="search"><input id="q" placeholder="Try: govt electrical engineer this week" value="${esc(ui.q)}" enterkeyhint="search"><button class="btn pri" data-act="search">Search</button></div>
   <div class="chips">${chips.map(c=>`<button class="${ui.cat===c[0]?'on':''}" data-act="cat" data-cat="${c[0]}">${c[1]}</button>`).join('')}</div>
   <div class="row"><span class="meta">${arr.length} jobs</span><select id="sort" style="width:auto;margin-left:auto;padding:6px 8px"><option value="new">Newest</option><option value="match">Best match</option><option value="deadline">Last date</option></select>
@@ -222,6 +228,7 @@ V.jobs=()=>{
   <div id="ai"></div>
   ${arr.slice(0,ui.limit).map(jobCard).join('')||'<div class="empty">No jobs found. Try fewer words or another tab.</div>'}
   ${arr.length>ui.limit?'<button class="btn wide" data-act="more">Show more</button>':''}
+  <p class="meta">${ui.cat==='check'?'These posts do not say which degree is needed. Open the circular and check before you apply.':`Only jobs that accept a B.Sc. or Honours degree are listed. ${hidden} jobs for HSC or lower, Diploma only or Masters only are hidden. ${unk} posts do not state a degree. <button class="btn" data-act="cat" data-cat="check">See those ${unk}</button>`}</p>
   <h2>Search the same thing elsewhere</h2>
   <div class="btns"><a class="btn" target="_blank" rel="noopener" href="https://jobs.bdjobs.com/jobsearch.asp?txtsearch=${kw}">bdjobs</a>
   <a class="btn" target="_blank" rel="noopener" href="https://www.linkedin.com/jobs/search/?keywords=${kw}&location=Bangladesh">LinkedIn</a>
@@ -261,6 +268,7 @@ V.resume=()=>{
   const p=S.profile,tabs=[['edit','Edit'],['preview','Preview / PDF'],['tailor','Tailor'],['certs','Certificates']];
   let body='';
   if(ui.rtab==='edit')body=`<div class="card">${RFIELDS.map(f=>`<label>${f[1]}</label><input data-p="${f[0]}" value="${esc(p[f[0]])}">`).join('')}
+    <label>Jobs to list</label><select id="masters"><option value="0">B.Sc. / Honours jobs only</option><option value="1" ${+S.settings.masters?'selected':''}>B.Sc. / Honours and Masters jobs</option></select>
     <label>Profile summary</label><textarea data-p="summary">${esc(p.summary)}</textarea>
     <label>Skills (separate with commas) – used to match jobs</label><textarea data-p="skills">${esc(p.skills)}</textarea>
     <label>Other information</label><textarea data-p="extras">${esc(p.extras)}</textarea></div>
@@ -400,6 +408,7 @@ const A={
 document.addEventListener('click',e=>{if(e.target.id==='modal')return closeModal();const b=e.target.closest('[data-act]');if(b&&A[b.dataset.act]){A[b.dataset.act](b.dataset)}});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='q')A.search()});
 document.addEventListener('change',e=>{const t=e.target;
+  if(t.id==='masters'){S.settings.masters=+t.value;save();scoreAll()}
   if(t.id==='sort'){ui.sort=t.value;render(true)}
   if(t.id==='aikey'){S.settings.aiKey=t.value.trim();save()}
   if(t.id==='aimodel'){S.settings.aiModel=t.value.trim();save()}});
