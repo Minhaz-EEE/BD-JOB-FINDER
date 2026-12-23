@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['site.zip', 'scripts/**', '.github/workflows/collect.yml']
+    paths: ['site*.zip', 'scripts/**', '.github/workflows/collect.yml']
 permissions:
   contents: write
 jobs:
@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: |
-          if [ -f site.zip ]; then unzip -o site.zip; rm site.zip; fi
+          for z in site*.zip; do if [ -f "$z" ]; then unzip -o "$z"; rm "$z"; fi; done
           if [ -f scripts/collect.py ]; then python scripts/collect.py; fi
           git config user.name "chakri-finder-bot"
           git config user.email "actions@users.noreply.github.com"
